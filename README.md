@@ -29,11 +29,14 @@ built from source:
 
 ```sh
 # links an existing libhdf5 (found via HDF5_DIR or pkg-config)
-cargo install --git https://github.com/bixverse/splatter-sc
+cargo install splatter-sc
 
 # no system HDF5? build it from source
-cargo install --git https://github.com/bixverse/splatter-sc --features hdf5-static
+cargo install splatter-sc --features hdf5-static
 ```
+
+Prebuilt binaries with HDF5 built in (macOS arm64, Linux x86_64, Windows
+x86_64) are on the [releases page](https://github.com/bixverse/splatter-sc/releases).
 
 ## Usage
 
