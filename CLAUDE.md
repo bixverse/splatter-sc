@@ -19,7 +19,7 @@ RAYON_NUM_THREADS=4 ./target/release/splatter-sc params.json
 Rscript tests/r_parity/make_reference.R [extra R lib path]  # regenerate fixtures, from repo root
 ```
 
-CI calls the reusable workflows in `GregorLueg/personal-actions` (`rust-test.yml`, `rust-release.yml`, `rust-binary-release.yml`) with `--features hdf5-static`. No Windows lane.
+CI calls the reusable workflows in `bixverse/actions` (`rust-test.yml`, `rust-release.yml`, `rust-binary-release.yml`) with `--features hdf5-static`. Tests and release binaries cover macOS, Linux and Windows; no GPU lane.
 
 ## Architecture
 
