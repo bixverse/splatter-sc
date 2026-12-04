@@ -1,3 +1,8 @@
+[![CI](https://github.com/bixverse/splatter-sc/actions/workflows/test.yml/badge.svg)](https://github.com/bixverse/splatter-sc/actions/workflows/test.yml)
+[![Crates.io](https://img.shields.io/crates/v/splatter-sc.svg)](https://crates.io/crates/splatter-sc)
+[![docs.rs](https://img.shields.io/docsrs/splatter-sc)](https://docs.rs/splatter-sc)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
+
 # splatter-sc
 
 A streaming Rust port of the Splat simulator from
@@ -24,10 +29,10 @@ built from source:
 
 ```sh
 # links an existing libhdf5 (found via HDF5_DIR or pkg-config)
-cargo install --git https://github.com/GregorLueg/splatter-sc
+cargo install --git https://github.com/bixverse/splatter-sc
 
 # no system HDF5? build it from source
-cargo install --git https://github.com/GregorLueg/splatter-sc --features hdf5-static
+cargo install --git https://github.com/bixverse/splatter-sc --features hdf5-static
 ```
 
 ## Usage
@@ -183,3 +188,14 @@ sequencing data. *Genome Biology* 18, 174 (2017).
 ## Licence
 
 GPL-3.0-or-later, as splatter.
+
+---
+
+<p align="center">
+  <a href="https://github.com/bixverse">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/bixverse/.github/main/profile/assets/bixverse-dark.png">
+      <img alt="Part of bixverse" src="https://raw.githubusercontent.com/bixverse/.github/main/profile/assets/bixverse-light.png" width="240">
+    </picture>
+  </a>
+</p>

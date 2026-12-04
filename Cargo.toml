@@ -4,7 +4,7 @@ version = "0.1.1"
 edition = "2024"
 authors = ["Gregor Lueg <gregorlueg@me.com>"]
 license = "GPL-3.0-or-later"
-repository = "https://github.com/GregorLueg/splatter-sc"
+repository = "https://github.com/bixverse/splatter-sc"
 description = "A streaming Rust port of the Splat single-cell RNA-seq simulator from splatter."
 include = ["src/**/*", "Cargo.toml", "Cargo.lock", "LICENSE", "README.md"]
 
