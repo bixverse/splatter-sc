@@ -8,7 +8,8 @@
 //! `X/data` and `X/indices` stream: [`H5Encoder`](super::H5Encoder) encodes
 //! their inner chunks on the pool and [`ShardWriter`] appends them to shard
 //! files, writing each shard's index when it fills. Their chunk and shard
-//! lengths come from the nnz estimate, as for `DGE.h5ad`.
+//! lengths come from the nnz estimate, as for `DGE.h5ad`. The consolidated
+//! metadata is assembled last from the `zarr.json` files on disk.
 
 use std::collections::BTreeMap;
 use std::fs::File;

@@ -270,7 +270,8 @@ pub fn run(params: SplatParams) -> Result<RunSummary, SplatErrors> {
         .map(|&l| H5Encoder::new(l, &sim.params.output, nnz_hint))
         .collect();
 
-    // Cell chunks with their per-layout text, plus per-layout HDF5 chunks.
+    // Cell chunks with their per-layout text, plus per-layout HDF5 and Zarr
+    // chunks.
     type Window = (Vec<(CellChunk, Vec<Vec<u8>>)>, Vec<Option<H5Chunks>>);
     let (simulate, write, sinks, nnz) = std::thread::scope(|s| {
         let (tx, rx) = sync_channel::<Window>(1);

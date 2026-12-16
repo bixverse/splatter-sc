@@ -9,6 +9,9 @@
   writes it (sharded arrays, zstd, consolidated metadata).
 - `zarr_compression`: zstd level, 0 by default as zarr-python. `null` for
   uncompressed.
+- The `X/data` and `X/indices` chunk and shard lengths in `DGE.zarr` come
+  from an nnz estimate, so they can differ slightly from anndata's. Values
+  are unaffected.
 - `DGE.h5ad` tags categorical `codes` with `encoding-type: array`, as anndata
   does.
 - Counts at a given seed are unchanged; existing configs load as before.
