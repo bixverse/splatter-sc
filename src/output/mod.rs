@@ -1,7 +1,7 @@
 //! Output layouts. Each layout is a [`Sink`] that receives chunks in cell
 //! order on one writer thread. Encoding happens beforehand on the worker
-//! threads, via [`encode`] for text and [`H5Encoder`] for HDF5 chunks, so
-//! the writer only appends bytes.
+//! threads, via [`encode`] for text and [`H5Encoder`] for HDF5 and Zarr
+//! chunks, so the writer only appends bytes.
 
 mod h5;
 pub mod h5ad;
@@ -10,6 +10,7 @@ pub mod parse;
 pub mod tables;
 pub mod tenx_h5;
 pub mod tenx_mtx;
+pub mod zarr;
 
 pub use h5::{H5Chunks, H5Encoder};
 
@@ -100,16 +101,16 @@ pub trait Sink: Send {
     /// `Ok(())` or an IO error.
     fn write_chunk(&mut self, chunk: &CellChunk, encoded: &[u8]) -> Result<(), SplatErrors>;
 
-    /// Store filtered HDF5 chunks from this layout's [`H5Encoder`]. Only the
-    /// HDF5 sinks receive any; the default does nothing.
+    /// Store encoded chunks from this layout's [`H5Encoder`]. Only the HDF5
+    /// and Zarr sinks receive any; the default does nothing.
     ///
     /// ### Params
     ///
-    /// * `chunks` - Filtered `data` and `indices` chunks, in order
+    /// * `chunks` - Encoded `data` and `indices` chunks, in order
     ///
     /// ### Returns
     ///
-    /// `Ok(())` or an HDF5 error.
+    /// `Ok(())` or a storage error.
     fn write_h5(&mut self, chunks: &H5Chunks) -> Result<(), SplatErrors> {
         let _ = chunks;
         Ok(())
@@ -139,13 +140,13 @@ pub trait Sink: Send {
 ///
 /// The bytes the layout's sink appends: MatrixMarket lines for Parse (one
 /// gzip member if `parse_gzip`), one gzip member for 10x mtx, nothing for the
-/// HDF5 layouts, which go through [`H5Encoder`] once per window.
+/// HDF5 and Zarr layouts, which go through [`H5Encoder`] once per window.
 pub fn encode(layout: Layout, parse_gzip: bool, chunk: &CellChunk) -> Result<Vec<u8>, SplatErrors> {
     match layout {
         Layout::Parse if parse_gzip => gzip(&mtx::encode_lines(chunk, true)),
         Layout::Parse => Ok(mtx::encode_lines(chunk, true)),
         Layout::TenxMtx => gzip(&mtx::encode_lines(chunk, false)),
-        Layout::H5ad | Layout::TenxH5 => Ok(Vec::new()),
+        Layout::H5ad | Layout::TenxH5 | Layout::Zarr => Ok(Vec::new()),
     }
 }
 
@@ -154,7 +155,8 @@ pub fn encode(layout: Layout, parse_gzip: bool, chunk: &CellChunk) -> Result<Vec
 /// ### Params
 ///
 /// * `sim` - The simulation
-/// * `nnz_hint` - Expected total nonzeros, for the h5ad chunk length
+/// * `nnz_hint` - Expected total nonzeros, for the h5ad and Zarr chunk
+///   lengths
 ///
 /// ### Returns
 ///
@@ -180,6 +182,14 @@ pub fn open_sinks(sim: &Simulation, nnz_hint: usize) -> Result<Vec<Box<dyn Sink>
                     dir,
                     p,
                     p.output.tenx_h5_compression,
+                )?),
+                Layout::Zarr => Box::new(zarr::ZarrSink::new(
+                    dir,
+                    p,
+                    &sim.cells,
+                    &sim.genes,
+                    p.output.zarr_compression,
+                    nnz_hint,
                 )?),
             })
         })

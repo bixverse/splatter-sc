@@ -1,6 +1,6 @@
 [package]
 name = "splatter-sc"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 authors = ["Gregor Lueg <gregorlueg@me.com>"]
 license = "GPL-3.0-or-later"
@@ -26,6 +26,10 @@ rayon = "1.11.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0.18"
+zarrs = { version = "0.23.14", default-features = false, features = ["filesystem", "sharding", "crc32c", "zstd"] }
+# Direct for the streamed X shards; same versions zarrs builds against.
+crc32c = "0.6.5"
+zstd = "0.13.3"
 
 [dev-dependencies]
 approx = "0.5.1"

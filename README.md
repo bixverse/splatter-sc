@@ -57,9 +57,10 @@ Thread count follows `RAYON_NUM_THREADS`. A minimal parameter file:
   "seed": 42,
   "output": {
     "dir": "splat_out",
-    "layouts": ["parse", "tenx_mtx", "h5ad", "tenx_h5"],
+    "layouts": ["parse", "tenx_mtx", "h5ad", "tenx_h5", "zarr"],
     "h5ad_compression": 4,
     "tenx_h5_compression": 4,
+    "zarr_compression": 0,
     "parse_gzip": false
   }
 }
@@ -104,6 +105,7 @@ Plus one set of files per layout:
 | `tenx_mtx` | `tenx/matrix.mtx.gz` (genes x cells), `barcodes.tsv.gz`, `features.tsv.gz` |
 | `h5ad` | `DGE.h5ad`, float32 CSR with cells as rows, truth in `obs` and `var` |
 | `tenx_h5` | `matrix.h5`, Cell Ranger v3 layout (genes x cells CSC under `/matrix`) |
+| `zarr` | `DGE.zarr/`, AnnData Zarr v3 store with the same content as `DGE.h5ad` |
 
 Compression follows what the original tools write:
 
@@ -114,6 +116,9 @@ Compression follows what the original tools write:
 - `h5ad_compression` sets the gzip level of every dataset in `DGE.h5ad`.
   Defaults to 4, as scanpy's `sc.write` (anndata's `write_h5ad` itself
   defaults to uncompressed); `null` for uncompressed.
+- `zarr_compression` sets the zstd level of every array in `DGE.zarr`.
+  Defaults to 0, zarr-python's default (libzstd picks its own level);
+  `null` for uncompressed.
 - All compression runs in parallel on the simulation threads; the writer
   thread only stores finished bytes.
 - `parse_gzip: true` writes `DGE.mtx.gz` instead of `DGE.mtx` (level 6,
@@ -134,6 +139,10 @@ checked dataset by dataset with h5py:
   `version`, `software_version`, `chemistry_description`, `library_ids` and
   `original_gem_groups`. Older Cell Ranger releases (e.g. 4.0) wrote gzip 1,
   65536-element chunks and `|S256` strings instead.
+- `DGE.zarr` matches scanpy's `sc.write(..., ext="zarr")` with anndata 0.13
+  and zarr-python 3: every array sharded (`shards="auto"`, 1 GB target) over
+  inner chunks from zarr's chunk guess, `bytes` plus zstd, empty chunks not
+  written, metadata consolidated into the root `zarr.json`.
 
 Known differences:
 
@@ -145,11 +154,15 @@ Known differences:
   on the other side and give a chunk twice or half as long. The stored values
   are identical either way; only the chunk layout, and so read and compression
   performance, can differ slightly.
+- **Zarr `X/data` and `X/indices` chunk and shard length.** Same story as
+  the h5ad chunks: zarr-python sizes them from the final nnz, splatter-sc
+  from the estimate. Values are identical.
 - **h5ad `X/indices` dtype.** Always int32. anndata switches it to int64
   together with `indptr` once nnz exceeds 2^31 - 1; readers accept both.
-- **h5ad `_index` with pandas 3.** anndata on pandas 3 writes the index as a
+- **`_index` with pandas 3.** anndata on pandas 3 writes the index as a
   nullable string array (`mask` + `values`); splatter-sc writes the plain
-  string array that anndata on pandas 2 writes.
+  string array that anndata on pandas 2 writes, in both `DGE.h5ad` and
+  `DGE.zarr`.
 
 ## How close is this to splatter?
 

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.2
+
+### Output
+
+- New `zarr` layout: `DGE.zarr`, an AnnData Zarr v3 store with the same
+  content as `DGE.h5ad`, laid out as scanpy's `sc.write(..., ext="zarr")`
+  writes it (sharded arrays, zstd, consolidated metadata).
+- `zarr_compression`: zstd level, 0 by default as zarr-python. `null` for
+  uncompressed.
+- Counts at a given seed are unchanged; existing configs load as before.
+
 ## 0.1.1
 
 ### Output

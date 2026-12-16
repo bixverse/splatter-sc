@@ -48,8 +48,9 @@ use crate::params::{Layout, Method, SplatParams};
 /// flight is about `2 * threads * CHUNKS_PER_THREAD * CELL_CHUNK` cells of
 /// CSR plus encoded text, ~20 bytes per nonzero. At splatter's default
 /// `lib.loc = 11` (~8k nonzeros per cell over 20k genes) one 256-cell chunk
-/// is ~45 MB. The HDF5 encoders add, for the window being encoded only, its
-/// raw values (8 bytes per nonzero for h5ad, 12 for 10x h5) before they are
+/// is ~45 MB. The HDF5 and Zarr encoders add, for the window being encoded
+/// only, its raw values (8 bytes per nonzero for h5ad and Zarr, 12 for 10x
+/// h5) before they are
 /// cut into chunks; between windows each keeps under one chunk per dataset,
 /// and the compressed chunks in the channel are smaller than the raw values.
 pub const CELL_CHUNK: usize = 256;
@@ -180,9 +181,9 @@ impl Simulation {
         )
     }
 
-    /// Total nonzeros extrapolated from chunk 0. Sizes the h5ad chunks,
-    /// which h5py derives from the final length that a streamed write does
-    /// not know yet. Chunk 0 does not depend on the thread count, so
+    /// Total nonzeros extrapolated from chunk 0. Sizes the h5ad chunks and
+    /// the Zarr chunks and shards, which h5py and zarr-python derive from the
+    /// final length that a streamed write does not know yet. Chunk 0 does not depend on the thread count, so
     /// neither does the file layout.
     ///
     /// ### Returns
@@ -248,7 +249,8 @@ pub fn run(params: SplatParams) -> Result<RunSummary, SplatErrors> {
         &dir.join("genes_truth.tsv.gz"),
         &output::tables::gene_table(&sim.genes, '\t'),
     )?;
-    let nnz_hint = if sim.params.output.layouts.contains(&Layout::H5ad) {
+    let layouts = &sim.params.output.layouts;
+    let nnz_hint = if layouts.contains(&Layout::H5ad) || layouts.contains(&Layout::Zarr) {
         sim.nnz_hint()?
     } else {
         0
