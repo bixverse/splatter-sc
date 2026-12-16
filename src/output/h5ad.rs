@@ -16,8 +16,8 @@ use super::h5::{ChunkWriter, H5Chunks, encoding, guess_chunk, vlu, write_1d, wri
 use crate::cells::{CellChunk, CellMeta};
 use crate::errors::SplatErrors;
 use crate::genes::GeneTruth;
-use crate::output::tables::{cell_name, gene_name};
-use crate::params::{Method, SplatParams};
+use crate::output::tables::{Categorical, Codes, Frames};
+use crate::params::SplatParams;
 
 ////////////
 // Consts //
@@ -51,15 +51,12 @@ pub(crate) fn x_chunk(nnz_hint: usize) -> usize {
     guess_chunk(nnz_hint, size_of::<Data>())
 }
 
-/// Write a categorical column. Codes take pandas' narrowest signed type
-/// for the number of categories, which is what anndata stores.
+/// Write a categorical column.
 ///
 /// ### Params
 ///
 /// * `parent` - Dataframe group
-/// * `name` - Column name
-/// * `codes` - Zero-based category per row
-/// * `categories` - Category labels
+/// * `col` - The column
 /// * `deflate` - Optional gzip level
 ///
 /// ### Returns
@@ -67,29 +64,23 @@ pub(crate) fn x_chunk(nnz_hint: usize) -> usize {
 /// `Ok(())` or an HDF5 error.
 fn write_categorical(
     parent: &Group,
-    name: &str,
-    codes: &[u32],
-    categories: &[String],
+    col: &Categorical,
     deflate: Option<u8>,
 ) -> Result<(), SplatErrors> {
-    let g = parent.create_group(name)?;
+    let g = parent.create_group(col.name)?;
     encoding(&g, "categorical", "0.2.0")?;
     g.new_attr::<bool>()
         .shape(())
         .create("ordered")?
         .write_scalar(&false)?;
-    let k = categories.len();
-    if k < i8::MAX as usize {
-        let c: Vec<i8> = codes.iter().map(|&c| c as i8).collect();
-        write_1d(&g, "codes", &c, deflate)?;
-    } else if k < i16::MAX as usize {
-        let c: Vec<i16> = codes.iter().map(|&c| c as i16).collect();
-        write_1d(&g, "codes", &c, deflate)?;
-    } else {
-        let c: Vec<i32> = codes.iter().map(|&c| c as i32).collect();
-        write_1d(&g, "codes", &c, deflate)?;
-    }
-    write_string_array(&g, "categories", categories, deflate)
+    let codes = match &col.codes {
+        Codes::I8(c) => write_1d(&g, "codes", c, deflate)?,
+        Codes::I16(c) => write_1d(&g, "codes", c, deflate)?,
+        Codes::I32(c) => write_1d(&g, "codes", c, deflate)?,
+    };
+    // anndata writes the codes through `write_elem`, which tags them `array`.
+    encoding(&codes, "array", "0.2.0")?;
+    write_string_array(&g, "categories", &col.categories, deflate)
 }
 
 /// Write a string-array dataset.
@@ -216,43 +207,18 @@ impl H5adSink {
         encoding(&file, "anndata", "0.1.0")?;
 
         let n_cells = cells.n_cells();
-        let groups = params.method == Method::Groups;
-        let mut obs_cols = vec!["Batch".to_string()];
-        if groups {
-            obs_cols.push("Group".into());
+        let f = Frames::new(params, cells, genes);
+        let obs = dataframe(&file, "obs", &f.obs_index, &f.obs_order, deflate)?;
+        for col in &f.obs_categorical {
+            write_categorical(&obs, col, deflate)?;
         }
-        obs_cols.extend(["ExpLibSize".into(), "sample".into()]);
-        let cell_names: Vec<String> = (0..n_cells).map(cell_name).collect();
-        let obs = dataframe(&file, "obs", &cell_names, &obs_cols, deflate)?;
-        let batches: Vec<String> = (1..=params.n_batches())
-            .map(|b| format!("Batch{b}"))
-            .collect();
-        write_categorical(&obs, "Batch", &cells.batch, &batches, deflate)?;
-        write_categorical(&obs, "sample", &cells.batch, &batches, deflate)?;
-        if groups {
-            let labels: Vec<String> = (1..=params.n_groups())
-                .map(|k| format!("Group{k}"))
-                .collect();
-            write_categorical(&obs, "Group", &cells.group, &labels, deflate)?;
+        for (n, v) in &f.obs_numeric {
+            write_numeric(&obs, n, v, deflate)?;
         }
-        write_numeric(&obs, "ExpLibSize", &cells.exp_lib_size, deflate)?;
 
-        let mut var_cols: Vec<(String, &[f64])> = vec![
-            ("BaseGeneMean".into(), &genes.base_gene_mean),
-            ("OutlierFactor".into(), &genes.outlier_factor),
-            ("GeneMean".into(), &genes.gene_mean),
-        ];
-        for (b, v) in genes.batch_fac.iter().enumerate() {
-            var_cols.push((format!("BatchFacBatch{}", b + 1), v));
-        }
-        for (k, v) in genes.de_fac.iter().enumerate() {
-            var_cols.push((format!("DEFacGroup{}", k + 1), v));
-        }
-        var_cols.push(("BCVChiFac".into(), &genes.bcv_chi_fac));
-        let gene_names: Vec<String> = (0..genes.n_genes()).map(gene_name).collect();
-        let names: Vec<String> = var_cols.iter().map(|(n, _)| n.clone()).collect();
-        let var = dataframe(&file, "var", &gene_names, &names, deflate)?;
-        for (n, v) in &var_cols {
+        let names: Vec<String> = f.var_numeric.iter().map(|(n, _)| n.clone()).collect();
+        let var = dataframe(&file, "var", &f.var_index, &names, deflate)?;
+        for (n, v) in &f.var_numeric {
             write_numeric(&var, n, v, deflate)?;
         }
 

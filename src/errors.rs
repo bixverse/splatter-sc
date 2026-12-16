@@ -30,6 +30,24 @@ pub enum SplatErrors {
     #[error("HDF5 error: {0}")]
     Hdf5(#[from] hdf5::Error),
 
+    #[error("Zarr store error: {0}")]
+    ZarrStore(#[from] zarrs::filesystem::FilesystemStoreCreateError),
+
+    #[error("Zarr storage error: {0}")]
+    ZarrStorage(#[from] zarrs::storage::StorageError),
+
+    #[error("Zarr group error: {0}")]
+    ZarrGroup(#[from] zarrs::group::GroupCreateError),
+
+    #[error("Zarr node error: {0}")]
+    ZarrNode(#[from] zarrs::node::NodeCreateError),
+
+    #[error("Zarr array creation error: {0}")]
+    ZarrArrayCreate(#[from] zarrs::array::ArrayCreateError),
+
+    #[error("Zarr array error: {0}")]
+    ZarrArray(#[from] zarrs::array::ArrayError),
+
     #[error("HDF5 direct chunk write failed at element offset {offset}.")]
     ChunkWrite {
         /// First element of the chunk

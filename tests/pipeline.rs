@@ -1,9 +1,12 @@
 //! End-to-end runs: reproducibility and thread-count independence.
 
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use flate2::read::MultiGzDecoder;
+use zarrs::array::Array;
+use zarrs::filesystem::FilesystemStore;
 
 use splatter_sc::params::{Layout, Method, OutputParams, SplatParams};
 
@@ -27,9 +30,16 @@ fn small_params(dir: &Path, seed: u64) -> SplatParams {
         seed: Some(seed),
         output: OutputParams {
             dir: dir.to_path_buf(),
-            layouts: vec![Layout::Parse, Layout::TenxMtx, Layout::H5ad, Layout::TenxH5],
+            layouts: vec![
+                Layout::Parse,
+                Layout::TenxMtx,
+                Layout::H5ad,
+                Layout::TenxH5,
+                Layout::Zarr,
+            ],
             h5ad_compression: Some(1),
             tenx_h5_compression: Some(1),
+            zarr_compression: Some(1),
             parse_gzip: false,
         },
         ..Default::default()
@@ -66,6 +76,32 @@ const FILES: &[&str] = &[
     "tenx/features.tsv.gz",
 ];
 
+/// Every file under `dir`, relative to it, sorted.
+///
+/// ### Params
+///
+/// * `dir` - Directory to walk
+///
+/// ### Returns
+///
+/// The relative file paths.
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                out.push(p.strip_prefix(dir).unwrap().to_path_buf());
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
 #[test]
 fn test_run_identical_across_thread_counts() {
     let a = tempfile::tempdir().unwrap();
@@ -76,6 +112,17 @@ fn test_run_identical_across_thread_counts() {
         let x = std::fs::read(a.path().join(f)).unwrap();
         let y = std::fs::read(b.path().join(f)).unwrap();
         assert!(x == y, "{f} differs between 1 and 4 threads");
+    }
+    let za = files_under(&a.path().join("DGE.zarr"));
+    assert_eq!(za, files_under(&b.path().join("DGE.zarr")));
+    for f in &za {
+        let x = std::fs::read(a.path().join("DGE.zarr").join(f)).unwrap();
+        let y = std::fs::read(b.path().join("DGE.zarr").join(f)).unwrap();
+        assert!(
+            x == y,
+            "DGE.zarr/{} differs between 1 and 4 threads",
+            f.display()
+        );
     }
 }
 
@@ -206,18 +253,36 @@ fn test_run_uncompressed_h5_and_tenx_match_parse_mtx() {
     check_h5_and_tenx_match_parse_mtx(None);
 }
 
-/// Run once and check that the 10x mtx and both HDF5 layouts hold exactly
-/// the Parse mtx counts. The run spans several HDF5 chunks plus a partial
-/// tail chunk.
+/// Read a whole 1-D Zarr array.
 ///
 /// ### Params
 ///
-/// * `level` - gzip level of both HDF5 layouts, `None` for uncompressed
+/// * `store` - The store
+/// * `path` - Absolute array path
+///
+/// ### Returns
+///
+/// The values.
+fn zarr_1d<T: zarrs::array::ElementOwned>(store: &Arc<FilesystemStore>, path: &str) -> Vec<T> {
+    let arr = Array::open(store.clone(), path).unwrap();
+    arr.retrieve_array_subset(&arr.subset_all()).unwrap()
+}
+
+/// Run once and check that the 10x mtx, both HDF5 layouts and the Zarr
+/// store hold exactly the Parse mtx counts, and that the Zarr store's
+/// `obs` and `var` equal the h5ad's. The run spans several HDF5 chunks
+/// plus a partial tail chunk.
+///
+/// ### Params
+///
+/// * `level` - gzip level of both HDF5 layouts and zstd level of the Zarr
+///   store, `None` for uncompressed
 fn check_h5_and_tenx_match_parse_mtx(level: Option<u8>) {
     let a = tempfile::tempdir().unwrap();
     let mut p = small_params(a.path(), 11);
     p.output.h5ad_compression = level;
     p.output.tenx_h5_compression = level;
+    p.output.zarr_compression = level.map(i32::from);
     run_with_threads(p, 2);
     let text = std::fs::read_to_string(a.path().join("DGE.mtx")).unwrap();
     let (dims, parse) = mtx_triplets(&text, true);
@@ -243,6 +308,32 @@ fn check_h5_and_tenx_match_parse_mtx(level: Option<u8>) {
     let data: Vec<u32> = data.into_iter().map(|v| v as u32).collect();
     assert_eq!(indptr.len(), 9001);
     assert_eq!(csr_triplets(&indptr, &indices, &data), parse);
+
+    let z = Arc::new(FilesystemStore::new(a.path().join("DGE.zarr")).unwrap());
+    let zindptr: Vec<i32> = zarr_1d(&z, "/X/indptr");
+    let zindices: Vec<i32> = zarr_1d(&z, "/X/indices");
+    let zdata: Vec<f32> = zarr_1d(&z, "/X/data");
+    let zindptr: Vec<i64> = zindptr.into_iter().map(i64::from).collect();
+    let zindices: Vec<i64> = zindices.into_iter().map(i64::from).collect();
+    let zdata: Vec<u32> = zdata.into_iter().map(|v| v as u32).collect();
+    assert_eq!(zindptr, indptr);
+    assert_eq!(csr_triplets(&zindptr, &zindices, &zdata), parse);
+    for path in [
+        "obs/ExpLibSize",
+        "var/GeneMean",
+        "var/DEFacGroup2",
+        "var/BCVChiFac",
+    ] {
+        let h: Vec<f64> = f.dataset(path).unwrap().read_raw().unwrap();
+        assert_eq!(zarr_1d::<f64>(&z, &format!("/{path}")), h, "{path}");
+    }
+    for col in ["Batch", "Group", "sample"] {
+        let path = format!("obs/{col}/codes");
+        let h: Vec<i8> = f.dataset(&path).unwrap().read_raw().unwrap();
+        assert_eq!(zarr_1d::<i8>(&z, &format!("/{path}")), h, "{path}");
+    }
+    let names: Vec<String> = zarr_1d(&z, "/obs/_index");
+    assert_eq!((names.len(), &names[0][..]), (9000, "Cell1"));
 
     let f = hdf5::File::open(a.path().join("matrix.h5")).unwrap();
     let m = f.group("matrix").unwrap();

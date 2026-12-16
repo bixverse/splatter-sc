@@ -1,9 +1,11 @@
-//! HDF5 helpers shared by the h5ad and 10x h5 layouts.
+//! HDF5 helpers shared by the h5ad and 10x h5 layouts, and the chunk
+//! encoder of every layout that streams `data` / `indices` in chunks.
 //!
-//! The streamed `data` / `indices` datasets are written chunk by chunk with
-//! `H5Dwrite_chunk`. [`H5Encoder`] runs on the simulation pool: it cuts the
-//! values into HDF5 chunks and applies the dataset's filters (shuffle, then
-//! zlib) in parallel, so the single writer thread only stores bytes.
+//! [`H5Encoder`] runs on the simulation pool: it cuts the values into
+//! fixed-length chunks and encodes them in parallel (shuffle and zlib for
+//! HDF5, zstd for Zarr inner chunks), so the single writer thread only
+//! stores bytes: with `H5Dwrite_chunk` for HDF5, appended to shard files
+//! for Zarr.
 
 use std::io::Write;
 
@@ -16,7 +18,7 @@ use hdf5_sys::h5d::H5Dwrite_chunk;
 use hdf5_sys::h5p::H5P_DEFAULT;
 use rayon::prelude::*;
 
-use super::{h5ad, tenx_h5};
+use super::{h5ad, tenx_h5, zarr};
 use crate::cells::CellChunk;
 use crate::errors::SplatErrors;
 use crate::params::{Layout, OutputParams};
@@ -199,26 +201,51 @@ macro_rules! chunk_elem {
 
 chunk_elem!(f32, i32, i64);
 
-/// Run one chunk through the dataset's filter pipeline, as HDF5 would on a
-/// regular write: byte-shuffle (if set), then zlib. HDF5's deflate filter
-/// stores the zlib format, not gzip.
+// Zarr's `bytes` codec is set to little-endian; chunks are pushed with
+// native byte order.
+const _: () = assert!(
+    cfg!(target_endian = "little"),
+    "Zarr chunks assume a little-endian target"
+);
+
+/// How a streamed dataset's chunks are encoded. Must match the codecs or
+/// filters the sink declares for the dataset.
+#[derive(Clone, Copy)]
+pub(crate) enum ChunkCodec {
+    /// HDF5 filter pipeline
+    H5 {
+        /// Optional zlib level; without it no filter runs
+        deflate: Option<u8>,
+        /// Byte-shuffle before zlib
+        shuffle: bool,
+    },
+    /// Zarr inner chunk: `bytes` (little-endian), then zstd at this level if
+    /// set
+    Zarr(Option<i32>),
+}
+
+/// Encode one chunk. For HDF5 this runs the dataset's filter pipeline as
+/// HDF5 would on a regular write: byte-shuffle (if set), then zlib; HDF5's
+/// deflate filter stores the zlib format, not gzip. For Zarr an all-zero
+/// chunk, which equals the fill value, encodes as empty: zarr-python skips
+/// such chunks (`write_empty_chunks=False`) and so does the shard writer.
 ///
 /// ### Params
 ///
 /// * `raw` - Native bytes of exactly one chunk, zero-padded if partial
 /// * `elem` - Bytes per element
-/// * `deflate` - Optional zlib level; without it no filter runs
-/// * `shuffle` - Whether the pipeline has the shuffle filter
+/// * `codec` - Encoding of the dataset
 ///
 /// ### Returns
 ///
-/// The bytes to store for the chunk.
-fn filter_chunk(
-    raw: &[u8],
-    elem: usize,
-    deflate: Option<u8>,
-    shuffle: bool,
-) -> Result<Vec<u8>, SplatErrors> {
+/// The bytes to store for the chunk; empty for a skipped Zarr chunk.
+fn filter_chunk(raw: &[u8], elem: usize, codec: ChunkCodec) -> Result<Vec<u8>, SplatErrors> {
+    let (deflate, shuffle) = match codec {
+        ChunkCodec::H5 { deflate, shuffle } => (deflate, shuffle),
+        ChunkCodec::Zarr(_) if raw.iter().all(|&b| b == 0) => return Ok(Vec::new()),
+        ChunkCodec::Zarr(None) => return Ok(raw.to_vec()),
+        ChunkCodec::Zarr(Some(level)) => return Ok(zstd::bulk::compress(raw, level)?),
+    };
     let Some(level) = deflate else {
         return Ok(raw.to_vec());
     };
@@ -251,7 +278,7 @@ fn filter_chunk(
 /////////////////
 
 /// Producer-side buffer of one streamed dataset: collects values and cuts
-/// them into filtered HDF5 chunks.
+/// them into encoded chunks.
 struct ChunkStream {
     /// Bytes per element
     elem: usize,
@@ -259,11 +286,9 @@ struct ChunkStream {
     buf: Vec<u8>,
     /// Elements pushed so far
     len: usize,
-    /// Optional zlib level
-    deflate: Option<u8>,
-    /// Whether to byte-shuffle before zlib
-    shuffle: bool,
-    /// Elements per HDF5 chunk
+    /// Chunk encoding
+    codec: ChunkCodec,
+    /// Elements per chunk
     chunk: usize,
 }
 
@@ -272,20 +297,18 @@ impl ChunkStream {
     ///
     /// ### Params
     ///
-    /// * `deflate` - Optional zlib level, as set on the dataset
-    /// * `shuffle` - Shuffle flag, as set on the dataset
+    /// * `codec` - Chunk encoding, as set on the dataset
     /// * `chunk` - Elements per chunk, as set on the dataset
     ///
     /// ### Returns
     ///
     /// The stream.
-    fn new<T: ChunkElem>(deflate: Option<u8>, shuffle: bool, chunk: usize) -> Self {
+    fn new<T: ChunkElem>(codec: ChunkCodec, chunk: usize) -> Self {
         Self {
             elem: size_of::<T>(),
             buf: Vec::new(),
             len: 0,
-            deflate,
-            shuffle,
+            codec,
             chunk,
         }
     }
@@ -304,16 +327,16 @@ impl ChunkStream {
         self.len += (self.buf.len() - before) / self.elem;
     }
 
-    /// Filter every complete chunk in parallel and drop it from the buffer.
+    /// Encode every complete chunk in parallel and drop it from the buffer.
     ///
     /// ### Params
     ///
     /// * `tail` - Also emit the final partial chunk, zero-padded to full
-    ///   size as HDF5 stores edge chunks
+    ///   size as HDF5 and Zarr store edge chunks
     ///
     /// ### Returns
     ///
-    /// The filtered chunks in order, and the dataset length once they are
+    /// The encoded chunks in order, and the dataset length once they are
     /// written.
     fn take(&mut self, tail: bool) -> Result<(Vec<Vec<u8>>, usize), SplatErrors> {
         let cb = self.chunk * self.elem;
@@ -322,10 +345,10 @@ impl ChunkStream {
             self.buf.resize(full + cb, 0);
         }
         let n = if tail { self.buf.len() } else { full };
-        let (elem, deflate, shuffle) = (self.elem, self.deflate, self.shuffle);
+        let (elem, codec) = (self.elem, self.codec);
         let chunks = self.buf[..n]
             .par_chunks_exact(cb)
-            .map(|c| filter_chunk(c, elem, deflate, shuffle))
+            .map(|c| filter_chunk(c, elem, codec))
             .collect::<Result<Vec<_>, _>>()?;
         self.buf.drain(..n);
         Ok((chunks, self.len - self.buf.len() / elem))
@@ -336,7 +359,7 @@ impl ChunkStream {
 // H5Chunks //
 //////////////
 
-/// Filtered chunks of one HDF5 layout's `data` and `indices`, in order.
+/// Encoded chunks of one chunked layout's `data` and `indices`, in order.
 pub struct H5Chunks {
     /// Chunks of `data`
     pub(crate) data: Vec<Vec<u8>>,
@@ -352,18 +375,20 @@ pub struct H5Chunks {
 // H5Encoder //
 ///////////////
 
-/// Which HDF5 layout an encoder serves.
+/// Which chunked layout an encoder serves.
 #[derive(Clone, Copy)]
 enum H5Kind {
     /// `DGE.h5ad`
     H5ad,
     /// `matrix.h5`
     TenxH5,
+    /// `DGE.zarr`
+    Zarr,
 }
 
-/// Producer-side encoder of one HDF5 layout. Element types and filters come
-/// from the same items the sink creates its datasets with; a mismatch would
-/// store bytes that readers decode wrongly.
+/// Producer-side encoder of one chunked layout. Element types and codecs
+/// come from the same items the sink creates its datasets with; a mismatch
+/// would store bytes that readers decode wrongly.
 pub struct H5Encoder {
     /// Layout served
     kind: H5Kind,
@@ -380,7 +405,8 @@ impl H5Encoder {
     ///
     /// * `layout` - Output layout
     /// * `output` - Output parameters, for the compression level
-    /// * `nnz_hint` - Expected total nonzeros, for the h5ad chunk length
+    /// * `nnz_hint` - Expected total nonzeros, for the h5ad and Zarr chunk
+    ///   lengths
     ///
     /// ### Returns
     ///
@@ -388,19 +414,35 @@ impl H5Encoder {
     pub fn new(layout: Layout, output: &OutputParams, nnz_hint: usize) -> Option<Self> {
         let (kind, data, indices) = match layout {
             Layout::H5ad => {
-                let (d, c) = (output.h5ad_compression, h5ad::x_chunk(nnz_hint));
+                let codec = ChunkCodec::H5 {
+                    deflate: output.h5ad_compression,
+                    shuffle: h5ad::SHUFFLE,
+                };
+                let c = h5ad::x_chunk(nnz_hint);
                 (
                     H5Kind::H5ad,
-                    ChunkStream::new::<h5ad::Data>(d, h5ad::SHUFFLE, c),
-                    ChunkStream::new::<h5ad::Indices>(d, h5ad::SHUFFLE, c),
+                    ChunkStream::new::<h5ad::Data>(codec, c),
+                    ChunkStream::new::<h5ad::Indices>(codec, c),
                 )
             }
             Layout::TenxH5 => {
-                let (d, c) = (output.tenx_h5_compression, tenx_h5::CHUNK);
+                let codec = ChunkCodec::H5 {
+                    deflate: output.tenx_h5_compression,
+                    shuffle: tenx_h5::SHUFFLE,
+                };
                 (
                     H5Kind::TenxH5,
-                    ChunkStream::new::<tenx_h5::Data>(d, tenx_h5::SHUFFLE, c),
-                    ChunkStream::new::<tenx_h5::Indices>(d, tenx_h5::SHUFFLE, c),
+                    ChunkStream::new::<tenx_h5::Data>(codec, tenx_h5::CHUNK),
+                    ChunkStream::new::<tenx_h5::Indices>(codec, tenx_h5::CHUNK),
+                )
+            }
+            Layout::Zarr => {
+                let codec = ChunkCodec::Zarr(output.zarr_compression);
+                let c = zarr::x_chunk(nnz_hint);
+                (
+                    H5Kind::Zarr,
+                    ChunkStream::new::<zarr::Data>(codec, c),
+                    ChunkStream::new::<zarr::Indices>(codec, c),
                 )
             }
             Layout::Parse | Layout::TenxMtx => return None,
@@ -412,8 +454,7 @@ impl H5Encoder {
         })
     }
 
-    /// Append a window of cell chunks and filter the HDF5 chunks it
-    /// completes.
+    /// Append a window of cell chunks and encode the chunks it completes.
     ///
     /// ### Params
     ///
@@ -438,12 +479,17 @@ impl H5Encoder {
                     self.indices
                         .push(c.indices.iter().map(|&g| g as tenx_h5::Indices));
                 }
+                H5Kind::Zarr => {
+                    self.data.push(c.counts.iter().map(|&x| x as zarr::Data));
+                    self.indices
+                        .push(c.indices.iter().map(|&g| g as zarr::Indices));
+                }
             }
         }
         self.take(false)
     }
 
-    /// Filter the buffered partial chunks after the last window.
+    /// Encode the buffered partial chunks after the last window.
     ///
     /// ### Returns
     ///

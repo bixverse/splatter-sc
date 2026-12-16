@@ -24,6 +24,10 @@ const GROUP_PROB_TOL: f64 = 1.5e-8;
 /// is what Cell Ranger and scanpy's `sc.write` write.
 const H5_GZIP_DEFAULT: u8 = 4;
 
+/// Default zstd level of `DGE.zarr`: zarr-python's `ZstdCodec` default, 0,
+/// which libzstd maps to its own default level.
+const ZARR_ZSTD_DEFAULT: i32 = 0;
+
 /////////////
 // Helpers //
 /////////////
@@ -179,6 +183,8 @@ pub enum Layout {
     H5ad,
     /// `matrix.h5`, Cell Ranger v3 layout
     TenxH5,
+    /// `DGE.zarr`, AnnData Zarr v3 store with the same content as `DGE.h5ad`
+    Zarr,
 }
 
 //////////////////
@@ -201,6 +207,10 @@ pub struct OutputParams {
     /// Cell Ranger writes them; 4 if the key is absent, `None` (JSON `null`)
     /// for uncompressed.
     pub tenx_h5_compression: Option<u8>,
+    /// zstd level for every array in `DGE.zarr`, as zarr-python writes
+    /// them; 0 (libzstd's default) if the key is absent, `None` (JSON
+    /// `null`) for uncompressed.
+    pub zarr_compression: Option<i32>,
     /// Write the Parse matrix as `DGE.mtx.gz` instead of plain `DGE.mtx`
     pub parse_gzip: bool,
 }
@@ -212,6 +222,7 @@ impl Default for OutputParams {
             layouts: vec![Layout::Parse],
             h5ad_compression: Some(H5_GZIP_DEFAULT),
             tenx_h5_compression: Some(H5_GZIP_DEFAULT),
+            zarr_compression: Some(ZARR_ZSTD_DEFAULT),
             parse_gzip: false,
         }
     }
@@ -586,6 +597,15 @@ impl SplatParams {
                 "output.tenx_h5_compression",
                 "gzip level must be 0-9",
             ));
+        }
+        if let Some(l) = self.output.zarr_compression {
+            let range = zstd::compression_level_range();
+            if !range.contains(&l) {
+                return Err(invalid(
+                    "output.zarr_compression",
+                    format!("zstd level must be {}-{}", range.start(), range.end()),
+                ));
+            }
         }
 
         self.n_cells = Some(self.n_cells());
