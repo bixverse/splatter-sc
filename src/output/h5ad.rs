@@ -73,11 +73,13 @@ fn write_categorical(
         .shape(())
         .create("ordered")?
         .write_scalar(&false)?;
-    match &col.codes {
+    let codes = match &col.codes {
         Codes::I8(c) => write_1d(&g, "codes", c, deflate)?,
         Codes::I16(c) => write_1d(&g, "codes", c, deflate)?,
         Codes::I32(c) => write_1d(&g, "codes", c, deflate)?,
     };
+    // anndata writes the codes through `write_elem`, which tags them `array`.
+    encoding(&codes, "array", "0.2.0")?;
     write_string_array(&g, "categories", &col.categories, deflate)
 }
 
